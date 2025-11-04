@@ -1,36 +1,39 @@
 # spot-http
-Minimal non-blocking HTTP/1.1 static file server using Linux epoll.
+> Minimal, epoll-powered HTTP/1.1 static file server written in modern C++17.
 
-[![Build][build-badge]][build-url] [![License][license-badge]][license-url] [![Docker][docker-badge]][docker-url]
+[![Build with CMake][badge-build]][link-cmake]
+[![C++17][badge-cpp]][link-cpp]
+[![Docker Image][badge-docker]][link-docker]
+[![License: MIT][badge-license]][link-license]
 
-## Table of Contents
-- [Features](#features)
-- [Quickstart](#quickstart)
+---
+
+## Contents
+- [Highlights](#highlights)
+- [Getting Started](#getting-started)
+- [Command-Line Interface](#command-line-interface)
+- [Project Layout](#project-layout)
+- [Architecture Cheat Sheet](#architecture-cheat-sheet)
 - [Docker](#docker)
-- [Benchmarks](#benchmarks)
-- [Design](#design)
-- [Configuration & Behavior](#configuration--behavior)
-- [Performance Notes](#performance-notes)
-- [CI](#ci)
-- [Roadmap](#roadmap)
-- [License](#license)
-- [Acknowledgments](#acknowledgments)
+- [Benchmarking](#benchmarking)
+- [Performance Tuning](#performance-tuning)
+- [Troubleshooting](#troubleshooting)
+- [Roadmap Ideas](#roadmap-ideas)
+- [License & Credits](#license--credits)
 
-## Features
-- HTTP/1.1 GET and HEAD
-- Keep-alive connection handling
-- MIME detection by extension
-- 404 for missing or invalid paths
-- Directory traversal guards (“..”)
-- Zero-copy file bodies via `sendfile(2)`
-- Single executable (C++17)
+## Highlights
+- HTTP/1.1 GET and HEAD with keep-alive by default.
+- Static file serving with MIME detection and directory traversal guards.
+- Zero-copy responses via `sendfile(2)` for fast file delivery.
+- Lean single binary; no runtime dependencies beyond the standard C++ runtime.
+- Build from source or run via container in just a few commands.
 
-## Quickstart
+## Getting Started
 
-### Requirements
-- Linux with epoll
-- CMake ≥ 3.15, GCC/Clang with C++17
-- Optional: Node.js (for benchmarks)
+### Prerequisites
+- Linux with epoll support.
+- CMake >= 3.15 and a C++17-capable compiler (GCC or Clang).
+- Optional: Node.js >= 18 for the load-testing helper.
 
 ### Build
 ```bash
@@ -42,88 +45,119 @@ cmake --build build -j
 ```bash
 ./build/spot-http 8080 public
 ```
+The defaults are port `8080` and document root `./public`, so you can also launch the binary with no arguments.
 
-### Smoke
+### Quick Smoke Test
 ```bash
 curl -i http://127.0.0.1:8080/
 curl -I http://127.0.0.1:8080/index.html
 curl -i http://127.0.0.1:8080/nope
 ```
 
+## Command-Line Interface
+
+| Argument  | Default   | Description                                      |
+|-----------|-----------|--------------------------------------------------|
+| `port`    | `8080`    | TCP port to listen on.                           |
+| `docroot` | `./public`| Directory served as the root for static assets.  |
+
+Incoming requests inherit keep-alive unless the client sends `Connection: close`. HEAD requests return headers only; GET streams headers followed by file contents via `sendfile(2)`.
+
+## Project Layout
+- `src/server.cpp` – event loop, request parsing, response handling, and `main`.
+- `src/http.hpp` – helpers for case folding, trimming, MIME detection, and traversal checks.
+- `public/` – default static assets (served as-is).
+- `bench/bench.js` – `autocannon` harness for generating load.
+- `CMakeLists.txt` – release-oriented build configuration.
+- `Dockerfile` – multi-stage image that compiles and ships the binary.
+
+## Architecture Cheat Sheet
+
+Event-driven, single-threaded design built around Linux epoll:
+
+```
+client socket → accept() → set non-blocking + TCP_NODELAY
+       │
+       ▼
+┌──────────────┐   EPOLLIN           ┌──────────────────────────────┐
+│ epoll_wait() │ ───────────► read() │ accumulate request in rbuf   │
+└─────┬────────┘                     │ parse start line + headers   │
+      │                              └──────────────────────────────┘
+      │ EPOLLOUT ┌──────────────────────────────────────────────────┐
+      └────────► │ write headers → optional sendfile() for body     │
+                 └──────────────────────────────────────────────────┘
+```
+
+- Guards against `..` traversal before joining with the document root.
+- Automatically toggles between keep-alive and connection close per request.
+- Uses `sendfile(2)` for GET bodies to avoid extra copies through user space.
+
 ## Docker
 
-### Build and Run
+Build and run the containerized server:
 ```bash
 docker build -t spot-http .
 docker run --rm -p 8080:8080 spot-http
 ```
 
-## Benchmarks
-
-| Metric              | Value                         |
-|---------------------|-------------------------------|
-| Throughput (avg)    | 2927 req/s                    |
-| Latency P95         | 47 ms                         |
-| Latency P99         | 47 ms                         |
-| Total               | 88k requests / 30s, 22.7 MB read |
-
-Command:
+Mount your own assets by overriding the container docroot:
 ```bash
+docker run --rm -p 8080:8080 -v "$(pwd)/public:/srv/public:ro" spot-http spot-http 8080 public
+```
+
+## Benchmarking
+
+A lightweight helper is available under `bench/bench.js`. It wraps `autocannon` and prints structured results.
+
+```bash
+# install autocannon once (optional if you have npx)
+npm install -g autocannon
+
+# run the bundled script against a live server
+node bench/bench.js http://127.0.0.1:8080/index.html
+
+# or use npx directly
 npx autocannon -c 128 -d 30 http://127.0.0.1:8080/index.html
 ```
 
-Machine: <fill in CPU/RAM/OS>
-
-Note: loopback.
-
-## Design
-- One-thread, event-driven loop using `epoll`.
-- Non-blocking listener and client sockets.
-- Accepts connections, sets `TCP_NODELAY`.
-- Reads request, parses start line and headers.
-- Routes to a file under `doc_root` with guards.
-- Sends headers; uses `sendfile` for GET bodies; HEAD sends headers only.
-- Keeps connection open unless `Connection: close` or error.
-
+Sample payload:
+```json
+{
+  "req_s_avg": 2927,
+  "p95": 47,
+  "p99": 47,
+  "bytes_s": 2385408
+}
 ```
-accept → read → parse → route
-        ↓          ↓
-      headers ← content-type
-        ↓
- sendfile (GET) / headers only (HEAD)
-        ↓
-    keep-alive or close
-```
+Benchmark numbers depend heavily on hardware and whether you test over loopback; treat the sample above as a reference point, not a commitment.
 
-## Configuration & Behavior
-- CLI args: `port`, `doc_root` (defaults: `8080`, `./public`)
-- HTTP:
-  - Supports GET and HEAD
-  - Keep-alive by default; closes on `Connection: close`
-  - MIME by file extension
-  - Errors: 404 for not found, traversal attempts, and unsupported methods
+## Performance Tuning
+- Build with `-O3 -march=native -flto -DNDEBUG` (already set in `CMakeLists.txt`).
+- Keep the server close to your content to minimize disk latency; pre-warm page cache where possible.
+- Consider running behind `SO_REUSEPORT` sockets or a front proxy if you need multi-core scaling.
+- Reduce per-request logging or other synchronous I/O in high-throughput scenarios.
 
-## Performance Notes
-- Build flags: `-O3 -march=native -flto -DNDEBUG`
-- `TCP_NODELAY` set on client sockets
-- `sendfile` used for file bodies
-- Suggestions:
-  - Avoid per-request logging
-  - Use a large accept backlog
-  - Enable `SO_REUSEADDR` on the listener
+## Troubleshooting
+- **Permission denied** – confirm the chosen port is >= 1024 or run with proper privileges.
+- **Blank responses** – ensure the requested asset exists under `docroot`; the server responds 404 otherwise.
+- **Stuck connections** – verify clients are not sending HTTP/2 or TLS; spot-http only speaks plain HTTP/1.1.
 
-## CI
-- GitHub Actions workflow builds a Release binary on Linux and runs a curl-based smoke test against a live instance.
+## Roadmap Ideas
+- Range/partial content responses (206).
+- Conditional GET support (ETag/Last-Modified).
+- Request timeouts and connection pooling limits.
+- Optional structured access logging and metrics.
+- Directory listing toggle for auto-indexing.
 
-## Roadmap
-- Range requests (206)
-- Conditional GET (ETag/Last-Modified)
-- Timeouts and connection limits
--	Optional access/metrics logging
-- Directory listing (configurable)
+## License & Credits
+- Licensed under the MIT license.
+- Inspired by the Linux `epoll(7)` and `sendfile(2)` man pages—thanks to everyone who keeps that documentation stellar.
 
-## License
-MIT
-
-## Acknowledgments
-Thanks to the Linux man-pages for epoll and sendfile documentation.
+[badge-build]: https://img.shields.io/badge/build-CMake-1f6feb?logo=cmake&logoColor=white
+[badge-cpp]: https://img.shields.io/badge/C%2B%2B-17-00599C?logo=c%2B%2B&logoColor=white
+[badge-docker]: https://img.shields.io/badge/container-Docker-2496ED?logo=docker&logoColor=white
+[badge-license]: https://img.shields.io/badge/license-MIT-2ea44f
+[link-cmake]: #getting-started
+[link-cpp]: #highlights
+[link-docker]: #docker
+[link-license]: #license--credits
