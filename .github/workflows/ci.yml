@@ -1,0 +1,18 @@
+name: build
+on: [push, pull_request]
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: deps
+        run: sudo apt-get update && sudo apt-get install -y cmake g++
+      - name: build
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j
+      - name: run-smoke
+        run: |
+          ./build/spot-http 8081 public &
+          pid=$!
+          sleep 1
+          curl -sSf http://127.0.0.1:8081/ >/dev/null
+          kill $pid

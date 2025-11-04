@@ -1,0 +1,8 @@
+build/
+*.o
+*.obj
+*.log
+*.swp
+.DS_Store
+.vscode/
+.idea/

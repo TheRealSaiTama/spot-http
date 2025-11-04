@@ -1,0 +1,12 @@
+build/
+cmake-build*/
+CMakeCache.txt
+CMakeFiles/
+*.o
+*.a
+*.so
+.git
+.gitignore
+.vscode/
+.idea/
+bench/node_modules/
